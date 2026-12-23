@@ -176,6 +176,8 @@ test('Autonomous AprilTagNavigator centers on all four tags in 3 runs without hi
     const completedBefore = nav.completedTagsInRun;
     const res = nav.step(pose, maze, dt);
     pose = res.pose;
+    assert.ok(nav.lastCommand.forwardCmd === 0 || nav.lastCommand.turnCmd === 0,
+      'Turn in place before driving straight');
     if (nav.completedTagsInRun > completedBefore) {
       const board = maze.tagBoards[nav.targetTagIndex];
       const heading = board.defaultRotY + Math.PI;
@@ -199,12 +201,32 @@ test('Autonomous AprilTagNavigator centers on all four tags in 3 runs without hi
   assert.equal(st.runHistory.length, 3, 'Must complete all 3 consecutive runs');
 
   for (const run of st.runHistory) {
+    assert.ok(run.durationSec < 24, 'Default route should finish faster than the old 30 s run');
     assert.equal(run.completedTags, 4, `Run ${run.runIndex} must reach 4/4 tags`);
     assert.equal(run.collisions, 0, `Run ${run.runIndex} must have 0 collisions`);
     assert.equal(run.redLineCrossings, 0, `Run ${run.runIndex} must have 0 red-line crossings`);
     assert.equal(run.success, true);
   }
 
+  maze.dispose();
+});
+
+test('After one blind scan, move to a new viewpoint and navigate around the crate', () => {
+  const maze = buildAprilTagMazeScene(1, false);
+  const nav = new AprilTagNavigator();
+  let pose = makePose(MAZE_START_POSE.x, MAZE_START_POSE.z, MAZE_START_POSE.heading);
+  maze.addPhysicalObstacle(0, 0.13, 'box');
+  nav.startRun();
+  for (let i = 0; i < 90 && nav.phase === 'SCAN'; i++) pose = nav.step(pose, maze, 0.04).pose;
+  assert.equal(nav.phase, 'RELOCATE');
+  assert.ok(Math.abs(pose.heading - 2 * Math.PI) < 1e-6);
+  for (let i = 0; i < 60; i++) pose = nav.step(pose, maze, 0.04).pose;
+  assert.ok(Math.hypot(pose.x, pose.z - MAZE_START_POSE.z) > 0.4);
+  for (let i = 0; i < 1400 && nav.running; i++) {
+    pose = nav.step(pose, maze, 0.04).pose;
+    if (nav.lastLidarResult.obstacleStop) assert.equal(nav.lastCommand.forwardCmd, 0);
+  }
+  assert.equal(nav.runHistory[0]?.success, true);
   maze.dispose();
 });
 
@@ -279,6 +301,11 @@ test('Placing obstacle directly in front of TAG 0 during approach blocks LOS and
   assert.equal(placedObstacle, true);
   assert.equal(observedStop, true, 'Navigator must enter OBSTACLE_STOP on <= 0.50 m obstacle');
   assert.equal(nav.collisionsInRun, 0, 'Bot must not collide with obstacle');
+  for (let i = 0; i < 500 && nav.completedTagsInRun === 0; i++) {
+    pose = nav.step(pose, maze, dt).pose;
+  }
+  assert.equal(nav.completedTagsInRun, 1, 'Reacquire TAG 0 after stopping for the new obstacle');
+  assert.equal(nav.collisionsInRun + nav.redLineCrossingsInRun, 0);
 
   maze.dispose();
 });

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { createRoadFloor } from './roadFloor';
+import { HandDrive } from './handDrive';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -53,6 +55,10 @@ import {
 } from './warehouseArena';
 
 type AppMode = 'showroom' | 'assembly' | 'simulator' | 'telemetry' | 'apriltag';
+
+const SHOWROOM_CAMERA: [number, number, number] = [-2.94, 2.22, 3.19];
+const SHOWROOM_TARGET: [number, number, number] = [0, 0.62, 0];
+const STUDIO_BACKGROUND = 0xc5d4db;
 type SimCameraPreset = 'cam1' | 'cam2' | 'cam3' | 'cam4' | 'quad';
 
 /**
@@ -186,6 +192,7 @@ class JetBotWebApp {
   private lidarTierVisible = true;
   private lidarScanEnabled = true;
   private autopilotEnabled = false;
+  private readonly handDrive = new HandDrive();
   private readonly arenaAutopilot = new ArenaAutopilot();
   private powerOn = true;
   private simulatedLoadActive = false;
@@ -248,8 +255,8 @@ class JetBotWebApp {
     const container = document.getElementById('canvas-container')!;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x090c10);
-    this.scene.fog = new THREE.FogExp2(0x090c10, 0.032);
+    this.scene.background = new THREE.Color(STUDIO_BACKGROUND);
+    this.scene.fog = new THREE.Fog(STUDIO_BACKGROUND, 6, 15);
 
     this.camera = new THREE.PerspectiveCamera(
       42,
@@ -257,7 +264,7 @@ class JetBotWebApp {
       0.05,
       120
     );
-    this.camera.position.set(-2.35, 1.85, 2.55);
+    this.camera.position.set(...SHOWROOM_CAMERA);
 
     this.fpvCamera = new THREE.PerspectiveCamera(82, 480 / 300, 0.05, 55);
     const vfovDeg =
@@ -331,7 +338,7 @@ class JetBotWebApp {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !isSoftwareGl;
     this.controls.dampingFactor = 0.06;
-    this.controls.target.set(0, 0.78, 0);
+    this.controls.target.set(...SHOWROOM_TARGET);
     this.controls.minDistance = 0.85;
     this.controls.maxDistance = 18;
     this.controls.maxPolarAngle = Math.PI * 0.495;
@@ -389,23 +396,15 @@ class JetBotWebApp {
     this.arenaGroup = new THREE.Group();
     this.scene.add(this.arenaGroup);
 
-    // Dark Studio Floor & Technical Grid (Used in Showroom, Assembly & Telemetry)
     this.studioFloorGroup = new THREE.Group();
-    const floorMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(32, 32).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({
-        color: 0x0b0f17,
-        roughness: 0.85,
-        metalness: 0.15,
-      })
-    );
-    floorMesh.position.y = -0.005;
-    floorMesh.receiveShadow = true;
+    const floorMesh = createRoadFloor(this.renderer.capabilities.getMaxAnisotropy());
     this.studioFloorGroup.add(floorMesh);
-
-    const gridHelper = new THREE.GridHelper(28, 28, 0x76b900, 0x1e293b);
-    gridHelper.position.y = 0.002;
-    this.studioFloorGroup.add(gridHelper);
+    if (!isSoftwareGl) {
+      const shadow = new THREE.Mesh(floorMesh.geometry, new THREE.ShadowMaterial({ opacity: 0.18 }));
+      shadow.position.y = -0.002;
+      shadow.receiveShadow = true;
+      this.studioFloorGroup.add(shadow);
+    }
     this.arenaGroup.add(this.studioFloorGroup);
 
     // Industrial Warehouse Environment & Steel I-Beam Perimeter Walls (Used in Simulator Mode 3)
@@ -1117,7 +1116,7 @@ class JetBotWebApp {
     });
 
     document.getElementById('btn-reset-camera')?.addEventListener('click', () => {
-      this.flyCameraTo([-2.35, 1.85, 2.55], [0, 0.78, 0]);
+      this.flyCameraTo(SHOWROOM_CAMERA, SHOWROOM_TARGET);
     });
 
     // 3. Mode 2: Exploded View Slider & 7-Step Assembly Wizard
@@ -1127,14 +1126,14 @@ class JetBotWebApp {
       const val = Number(explodedSlider.value);
       explodedLabel.textContent = `${val}%`;
       this.targetExplodedFactor = val / 100;
+      this.frameAssembly();
     });
 
     document.querySelectorAll<HTMLButtonElement>('[data-explode-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const pct = Number(btn.getAttribute('data-explode-preset'));
         explodedSlider.value = String(pct);
-        explodedLabel.textContent = `${pct}%`;
-        this.targetExplodedFactor = pct / 100;
+        explodedSlider.dispatchEvent(new Event('input'));
       });
     });
 
@@ -1211,6 +1210,7 @@ class JetBotWebApp {
   private toggleFullHud(force?: boolean): void {
     this.fullHudHidden = force !== undefined ? force : !this.fullHudHidden;
     document.body.classList.toggle('hud-hidden', this.fullHudHidden);
+    if (this.fullHudHidden) this.handDrive.stop();
     document
       .getElementById('btn-show-hud-corner')
       ?.classList.toggle('hidden', !this.fullHudHidden);
@@ -1364,6 +1364,7 @@ class JetBotWebApp {
     if (activeMode === 'apriltag') {
       this.mazeNavigator.stop();
     } else {
+      this.handDrive.stop();
       this.autopilotEnabled = false;
       this.syncAutopilotBtn();
     }
@@ -1377,6 +1378,21 @@ class JetBotWebApp {
   }
 
   private initDrivingControls(): void {
+    document.getElementById('hand-toggle')!.addEventListener('click', () => {
+      if (this.mode !== 'simulator' || this.handDrive.active) {
+        this.handDrive.stop();
+        return;
+      }
+      if (this.codeExecutor.running) this.codeExecutor.stop('Đã dừng để lái bằng camera');
+      this.autopilotEnabled = false;
+      this.syncAutopilotBtn();
+      this.virtualDrive.throttle = this.virtualDrive.steering = 0;
+      void this.handDrive.start();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.handDrive.stop();
+    });
+    window.addEventListener('pagehide', () => this.handDrive.stop());
     // Keyboard WASD + Arrow keys + H (HUD) + Q/E (rotate selected AprilTag)
     window.addEventListener('keydown', (e) => {
       const target = e.target as HTMLElement | null;
@@ -1426,6 +1442,7 @@ class JetBotWebApp {
       this.heldKeys.delete(e.key.toLowerCase());
     });
     window.addEventListener('blur', () => {
+      this.handDrive.stop();
       this.heldKeys.clear();
       this.virtualDrive.throttle = 0;
       this.virtualDrive.steering = 0;
@@ -1469,6 +1486,7 @@ class JetBotWebApp {
         if (act === 'a') {
           this.toggleAutopilot();
         } else if (act === 'b') {
+          this.handDrive.stop();
           this.autopilotEnabled = false;
           this.syncAutopilotBtn();
           this.virtualDrive.throttle = 0;
@@ -1579,6 +1597,7 @@ class JetBotWebApp {
     });
 
     document.getElementById('btn-reset-pose')?.addEventListener('click', () => {
+      this.handDrive.stop();
       this.arenaAutopilot.reset();
       this.pose.x = 0;
       this.pose.z = 0;
@@ -1696,9 +1715,11 @@ class JetBotWebApp {
       this.rimLight.intensity = 0.95;
       contactMat.opacity = 0.75;
     } else {
-      // Dark Studio lighting for Showroom, Assembly & Telemetry
-      this.scene.background = new THREE.Color(0x090c10);
-      this.scene.fog = new THREE.FogExp2(0x090c10, 0.032);
+      this.scene.background = new THREE.Color(STUDIO_BACKGROUND);
+      // The camera retreats past 9 units when the assembly is fully spread.
+      this.scene.fog = mode === 'assembly'
+        ? new THREE.Fog(STUDIO_BACKGROUND, 12, 20)
+        : new THREE.Fog(STUDIO_BACKGROUND, 6, 15);
       this.hemiLight.color.setHex(0xe0f2fe);
       this.hemiLight.groundColor.setHex(0x111827);
       this.hemiLight.intensity = 1.35;
@@ -1767,6 +1788,7 @@ class JetBotWebApp {
   }
 
   private toggleAutopilot(): void {
+    this.handDrive.stop();
     this.autopilotEnabled = !this.autopilotEnabled;
     this.syncAutopilotBtn();
   }
@@ -2103,7 +2125,15 @@ class JetBotWebApp {
   }
 
   public switchMode(nextMode: AppMode): void {
+    if (nextMode !== 'simulator') this.handDrive.stop();
     const prevMode = this.mode;
+    if (prevMode === 'assembly' && nextMode !== 'assembly') {
+      this.explodedFactor = 0;
+      this.targetExplodedFactor = 0;
+      this.updateExplodedGroups(0);
+      (document.getElementById('exploded-slider') as HTMLInputElement).value = '0';
+      document.getElementById('exploded-percent-label')!.textContent = '0%';
+    }
     this.arenaAutopilot.reset();
     this.mode = nextMode;
     document.body.setAttribute('data-mode', nextMode);
@@ -2117,8 +2147,6 @@ class JetBotWebApp {
       this.arenaGroup.visible = true;
       this.jetbot.root.scale.setScalar(1);
       this.contactShadow.scale.setScalar(1);
-      this.scene.background = new THREE.Color(0x090c10);
-      this.scene.fog = new THREE.FogExp2(0x090c10, 0.032);
       this.controls.minDistance = 0.85;
       this.controls.maxDistance = 18;
       this.codeExecutor.clearTrail();
@@ -2179,7 +2207,7 @@ class JetBotWebApp {
       this.pose.heading = 0;
       this.updateRobotTransform();
       this.setArenaObstaclesVisible(false);
-      this.flyCameraTo([-2.35, 1.85, 2.55], [0, 0.78, 0]);
+      this.flyCameraTo(SHOWROOM_CAMERA, SHOWROOM_TARGET);
     } else if (nextMode === 'assembly') {
       infoCard.classList.add('hidden');
       const stepInfoBtn = document.getElementById('btn-assembly-step-info');
@@ -2336,9 +2364,23 @@ class JetBotWebApp {
         .join('');
 
       if (animateCamera) {
-        this.flyCameraTo(stepInfo.cameraPos, stepInfo.cameraTarget);
+        this.frameAssembly();
       }
     }
+  }
+
+  private frameAssembly(): void {
+    const step = ASSEMBLY_STEPS.find(item => item.step === this.activeAssemblyStep);
+    if (!step || this.mode !== 'assembly') return;
+    const t = this.targetExplodedFactor;
+    const [x, y, z] = step.cameraPos;
+    const [tx, ty, tz] = step.cameraTarget;
+    const distance = THREE.MathUtils.lerp(Math.hypot(x, z), 9.3, t);
+    const scale = distance / Math.hypot(x, z);
+    this.flyCameraTo(
+      [x * scale, THREE.MathUtils.lerp(y, 4.2, t), z * scale],
+      [tx * (1 - t), THREE.MathUtils.lerp(ty, 1.95, t), tz * (1 - t)]
+    );
   }
 
   private flyCameraTo(
@@ -2388,6 +2430,11 @@ class JetBotWebApp {
       }
     }
 
+    if (this.handDrive.active && this.mode === 'simulator') {
+      if (!throttle && !steering) return this.handDrive.read();
+      this.handDrive.stop();
+    }
+
     if (this.autopilotEnabled && this.mode === 'simulator' && !this.codeExecutor.running) {
       if (Math.abs(throttle) <= 0.05 && Math.abs(steering) <= 0.05) {
         return this.arenaAutopilot.drive(this.pose, this.obstacles, dt);
@@ -2434,6 +2481,7 @@ class JetBotWebApp {
     const g = this.jetbot.groups;
 
     g.chassis.position.set(...offsets.chassis);
+    g.smaConnectors.position.set(...offsets.chassis);
     g.motors.position.set(...offsets.motors);
     g.leftWheel.position.set(...offsets.leftWheel);
     g.rightWheel.position.set(...offsets.rightWheel);

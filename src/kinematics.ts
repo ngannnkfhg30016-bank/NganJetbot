@@ -328,18 +328,19 @@ export function computeExplodedOffsets(t: number): ExplodedOffsets {
   const factor = Math.max(0, Math.min(1, t));
   const z = (v: number) => (v === 0 ? 0 : v);
   return {
-    chassis: [0, 0, 0],
-    motors: [0, z(-0.55 * factor), 0],
-    leftWheel: [z(0.95 * factor), z(-0.35 * factor), 0],
-    rightWheel: [z(-0.95 * factor), z(-0.35 * factor), 0],
-    frontCaster: [0, z(-0.75 * factor), z(0.45 * factor)],
-    rearCaster: [0, z(-0.75 * factor), z(-0.45 * factor)],
-    battery: [0, z(0.35 * factor), 0],
-    wavesharePcb: [0, z(0.85 * factor), 0],
-    antennas: [0, z(0.45 * factor), z(-0.75 * factor)],
-    jetsonNano: [0, z(1.55 * factor), 0],
-    cameraAssy: [0, z(0.55 * factor), z(1.15 * factor)],
-    rplidarAssy: [0, z(2.45 * factor), 0],
+    // Anchor the casters to the floor and separate all other layers above them.
+    chassis: [0, 0.75 * factor, 0],
+    motors: [0, 0.2 * factor, 0],
+    leftWheel: [0.95 * factor, 0.4 * factor, 0],
+    rightWheel: [z(-0.95 * factor), 0.4 * factor, 0],
+    frontCaster: [0, 0, 0.45 * factor],
+    rearCaster: [0, 0, z(-0.45 * factor)],
+    battery: [0, 1.1 * factor, 0],
+    wavesharePcb: [0, 1.6 * factor, 0],
+    antennas: [0, 1.2 * factor, z(-0.75 * factor)],
+    jetsonNano: [0, 2.3 * factor, 0],
+    cameraAssy: [0, 1.3 * factor, 1.15 * factor],
+    rplidarAssy: [0, 3.2 * factor, 0],
   };
 }
 

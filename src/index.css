@@ -446,7 +446,7 @@ body:not(.hud-hidden) .quad-pane.tr .quad-label {
   height: var(--topbar-h);
   z-index: 30;
   display: grid;
-  grid-template-columns: minmax(200px, 1fr) auto minmax(200px, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-3);
   padding: 0 var(--space-4);
@@ -502,15 +502,25 @@ body:not(.hud-hidden) .quad-pane.tr .quad-label {
 }
 
 .student-author-badge {
+  display: grid;
+  gap: 2px;
+  line-height: 1.2;
   font-size: var(--text-sm);
   font-weight: 500;
+  color: var(--text-primary);
+}
+
+.school-year {
+  font-size: 11px;
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Center Segmented Mode Tabs */
 .mode-tabs {
+  justify-self: center;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
   display: flex;
   align-items: center;
   gap: 3px;
@@ -1242,6 +1252,59 @@ body[data-mode='assembly'] #context-info-card {
   flex-direction: column;
   gap: 6px;
   margin-bottom: 10px;
+}
+
+.drive-source, .hand-guide {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+.drive-source {
+  align-items: center;
+  margin-bottom: 6px;
+}
+#hand-toggle {
+  padding-inline: 10px;
+  color: var(--accent);
+  border-color: var(--accent);
+}
+#hand-toggle[aria-pressed="true"] {
+  color: #ffad9f;
+  border-color: currentColor;
+}
+#hand-error:not(:empty) {
+  color: #ffad9f;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+#hand-panel, #gamepad-widget:has(#hand-toggle[aria-pressed="true"]) :is(.gamepad-header, .gamepad-shell) {
+  display: none;
+}
+#gamepad-widget:has(#hand-toggle[aria-pressed="true"]) #hand-panel {
+  display: grid;
+  grid-template-columns: 46% 1fr;
+  align-items: center;
+  gap: 12px;
+  padding-top: 4px;
+}
+#hand-video {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  background: #090b10;
+  border-radius: var(--radius-sm);
+  transform: scaleX(-1);
+}
+.hand-guide {
+  flex-direction: column;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.hand-guide small { color: var(--text-muted); }
+#hand-status {
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .gamepad-title {
@@ -2822,18 +2885,24 @@ body.hud-hidden #telemetry-dashboard {
   }
 }
 
+@media (max-width: 1450px) {
+  .mode-tab {
+    padding: 0 7px;
+    gap: 4px;
+  }
+}
+
 @media (max-width: 1280px) {
   #top-nav-bar {
-    display: flex;
-    justify-content: space-between;
     gap: 8px;
   }
   .mode-tab {
     padding: 0 9px;
     font-size: 12px;
   }
-  .student-author-badge {
-    max-width: 170px;
+  .header-actions .action-btn:has(svg) span,
+  .header-actions .kbd-hint {
+    display: none;
   }
   .dash-top-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2859,7 +2928,7 @@ body.hud-hidden #telemetry-dashboard {
 }
 
 @media (max-width: 960px) {
-  .student-author-badge,
+  .brand-title,
   .brand-sep {
     display: none;
   }
@@ -2890,5 +2959,27 @@ body.hud-hidden #telemetry-dashboard {
   }
   body[data-mode='simulator'] #code-drawer-panel {
     max-height: calc(100vh - 420px);
+  }
+}
+
+@media (max-width: 720px) {
+  :root {
+    --topbar-h: 92px;
+  }
+  #top-nav-bar {
+    grid-template-columns: 1fr auto;
+    grid-template-rows: 44px 42px;
+    gap: 0;
+    padding: 0 8px;
+  }
+  .mode-tabs {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .student-author-badge {
+    font-size: 11px;
+  }
+  .header-actions .action-btn {
+    padding: 0 7px;
   }
 }

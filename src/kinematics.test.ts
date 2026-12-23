@@ -137,7 +137,13 @@ test('computeExplodedOffsets returns zero offsets at t=0 and separated offsets a
   assert.ok(full.rplidarAssy[1] > full.jetsonNano[1]);
   assert.ok(full.jetsonNano[1] > full.wavesharePcb[1]);
   assert.ok(full.wavesharePcb[1] > full.battery[1]);
-  assert.ok(full.motors[1] < 0);
+  assert.ok(full.motors[1] < full.chassis[1]);
+  for (const t of [0, 0.1, 0.45, 0.8, 1]) {
+    const offsets = computeExplodedOffsets(t);
+    for (const [, y] of Object.values(offsets)) assert.ok(y >= 0);
+    assert.equal(offsets.frontCaster[1], 0);
+    assert.equal(offsets.rearCaster[1], 0);
+  }
 });
 
 test('computeAssemblyStepState enables components progressively across 7 steps', () => {

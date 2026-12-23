@@ -51,7 +51,10 @@
         <div class="brand-text-row">
           <span class="brand-title">JetBot <span class="brand-accent">ROS</span> Studio</span>
           <span class="brand-sep" aria-hidden="true"></span>
-          <span class="student-author-badge" id="student-author-name">Nguyễn Ngọc Kim Ngân · 11A</span>
+          <span class="student-author-badge">
+            <span id="student-author-name">Nguyễn Ngọc Kim Ngân · 11A</span>
+            <span class="school-year">Năm học 2026–2027</span>
+          </span>
         </div>
       </div>
 
@@ -320,11 +323,25 @@ repeat(4) {
     </aside>
 
     <!-- Mode 3 Wireless Gamepad Widget (Bottom-Right Corner in Simulator Mode) -->
-    <aside id="gamepad-widget" class="hud-panel hidden" aria-label="Tay cầm không dây Waveshare 2.4GHz">
+    <aside id="gamepad-widget" class="hud-panel hidden" aria-label="Điều khiển JetBot">
+      <div class="drive-source">
+        <span class="gamepad-title">Điều khiển JetBot</span>
+        <button type="button" class="shoulder-btn" id="hand-toggle" aria-controls="hand-panel" aria-pressed="false">Lái bằng camera</button>
+      </div>
+      <div id="hand-error" role="alert"></div>
+      <div id="hand-panel">
+        <video id="hand-video" playsinline muted aria-label="Camera trước phản chiếu"></video>
+        <div class="hand-guide">
+          <output id="hand-status">Dừng</output>
+          <span>↑ Tiến · ↓ Lùi</span>
+          <span>← Xoay trái · → Xoay phải</span>
+          <span>Nắm tay để dừng</span>
+          <small>MediaPipe xử lý trên máy</small>
+        </div>
+      </div>
       <div class="gamepad-header">
         <div>
-          <span class="gamepad-title">Tay cầm không dây Waveshare 2.4GHz</span>
-          <span class="gamepad-sub" id="gamepad-conn-status">Phím WASD / Mũi tên · Kéo cần Analog · Hỗ trợ tay cầm rời</span>
+          <span class="gamepad-sub" id="gamepad-conn-status">WASD / Mũi tên · Analog · Tay cầm Waveshare 2.4GHz</span>
         </div>
         <div class="shoulder-row">
           <button type="button" class="shoulder-btn" data-gp-btn="L2" title="Chế độ chạy chậm chính xác" aria-label="Cò vai L2 Giảm tốc">L2 Giảm tốc</button>

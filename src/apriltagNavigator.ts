@@ -30,11 +30,10 @@ const CAMERA_FORWARD_OFFSET_M = (JETBOT.width / 2 - 0.024) / 10;
 const DOCK_LATERAL_TOLERANCE_M = 0.02;
 const DOCK_HEADING_TOLERANCE_RAD = THREE.MathUtils.degToRad(2);
 
-// Conversion from apriltag_jetbot.py normalized motor commands to physical velocities
-// turn 0.06 -> ~1.08 rad/s (smooth scan); approach_turn 0.04 -> ~0.72 rad/s;
-// forward 0.20 -> ~0.44 m/s; forward 0.15 -> ~0.33 m/s
-const FORWARD_SPEED_TO_MPS = 2.2;
-const TURN_SPEED_TO_RADPS = 18.0;
+// Faster simulated motors, retaining the kit's normalized waypoint commands.
+const FORWARD_SPEED_TO_MPS = 3.4;
+const TURN_SPEED_TO_RADPS = 36;
+const FULL_TURN = Math.PI * 2;
 
 export interface AprilTagWaypoint {
   tagId: number;
@@ -190,6 +189,7 @@ export type NavigatorPhase =
   | 'PAUSE_AFTER_SCAN'
   | 'APPROACH'
   | 'OBSTACLE_STOP'
+  | 'RELOCATE'
   | 'PAUSE_BETWEEN'
   | 'DONE'
   | 'FAILED';
@@ -462,58 +462,61 @@ function headingDifference(target: number, current: number): number {
   return THREE.MathUtils.euclideanModulo(target - current + Math.PI, 2 * Math.PI) - Math.PI;
 }
 
-function planTagApproach(
+interface Destination {
+  x: number;
+  z: number;
+}
+
+// Limit the last tick so rotation and translation finish on separate frames.
+function turnTo(error: number, dt: number, limit: number): number {
+  return THREE.MathUtils.clamp(error / (TURN_SPEED_TO_RADPS * dt), -limit, limit);
+}
+
+function driveStraight(pose: RobotPose, goal: Destination, dt: number, wp: AprilTagWaypoint): MazeMotorCommand {
+  const dx = goal.x - pose.x;
+  const dz = goal.z - pose.z;
+  const error = headingDifference(Math.atan2(dx, dz), pose.heading);
+  if (Math.abs(error) > 0.0001) {
+    return { forwardCmd: 0, turnCmd: turnTo(error, dt, wp.turnSpeedScan) };
+  }
+  const distance = Math.hypot(dx, dz);
+  return { forwardCmd: Math.min(wp.forwardSpeed, distance / (FORWARD_SPEED_TO_MPS * dt)), turnCmd: 0 };
+}
+
+function findSearchPosition(
   pose: RobotPose,
-  tag: DetectedTagSample,
-  wp: AprilTagWaypoint,
-  backingUp: boolean,
-  cameraPosition?: THREE.Vector3
-): { arrived: boolean; forwardCmd: number; turnCmd: number; backingUp: boolean } {
-  const goalHeading = tag.normalHeading + Math.PI;
-  const dx = tag.worldX - pose.x;
-  const dz = tag.worldZ - pose.z;
-  const lateralError = dx * Math.cos(goalHeading) - dz * Math.sin(goalHeading);
-  const depth = dx * Math.sin(goalHeading) + dz * Math.cos(goalHeading);
-  const cameraOffset = cameraPosition
-    ? (cameraPosition.x - pose.x) * Math.sin(pose.heading) +
-      (cameraPosition.z - pose.z) * Math.cos(pose.heading)
-    : CAMERA_FORWARD_OFFSET_M;
-  const remainingDepth = depth - wp.desiredZM - cameraOffset;
-  const rangeTolerance = Math.min(wp.stopTolerance, 0.02);
-  const centered = Math.abs(lateralError) <= Math.min(wp.centerMargin, DOCK_LATERAL_TOLERANCE_M);
-  const atRange = Math.abs(remainingDepth) <= rangeTolerance;
-  const aligned = Math.abs(headingDifference(goalHeading, pose.heading)) <= DOCK_HEADING_TOLERANCE_RAD;
-  if (centered && atRange && aligned) {
-    return { arrived: true, forwardCmd: 0, turnCmd: 0, backingUp: false };
+  maze: AprilTagMazeSceneHandles,
+  lidar: LidarSensingResult,
+  previous: Destination | null
+): Destination | null {
+  // Prefer a lateral move to change the camera's line of sight.
+  const side = lidar.leftClearanceM >= lidar.rightClearanceM ? 1 : -1;
+  for (const distance of [0.72, 0.42, 0.2]) {
+    for (const degrees of [90, -90, 45, -45, 135, -135, 0, 180]) {
+      const delta = THREE.MathUtils.degToRad(side * degrees);
+      const blocked = lidar.distances.some((range, i) =>
+        range < distance + LIDAR_SAFETY_STOP_M &&
+        Math.abs(headingDifference(i * FULL_TURN / lidar.rayCount, delta)) <= LIDAR_FRONT_HALF_ANGLE_RAD + 0.04
+      );
+      if (blocked) continue;
+      const heading = pose.heading + delta;
+      const x = pose.x + distance * Math.sin(heading);
+      const z = pose.z + distance * Math.cos(heading);
+      if (previous && Math.hypot(x - previous.x, z - previous.z) < 0.18) continue;
+      let clear = true;
+      for (let i = 1; i <= 16; i++) {
+        const px = pose.x + (x - pose.x) * i / 16;
+        const pz = pose.z + (z - pose.z) * i / 16;
+        if (maze.isOutsideRedLine(px, pz, 0.02) || maze.resolveObstacleCollisions(px, pz).collided ||
+            maze.tagBoards.some(({ group }) => Math.hypot(px - group.position.x, pz - group.position.z) < 0.22)) {
+          clear = false;
+          break;
+        }
+      }
+      if (clear) return { x, z };
+    }
   }
-
-  // Steer towards a point on the tag's normal line, keeping the face in view.
-  // Give a close, off-center approach room for a second pass before moving forward again.
-  const reapproach = !centered && remainingDepth < (backingUp ? 0.21 : 0.045);
-  const bearing = Math.atan2(dx, dz);
-  const lookahead = Math.max(0.08, remainingDepth * 0.44);
-  const steerToCenter = Math.atan2(lateralError, lookahead);
-  const desiredHeading = goalHeading + (reapproach ? -steerToCenter : steerToCenter);
-  const maxOffBearing = 0.31;
-  const trackHeading = atRange && centered
-    ? goalHeading
-    : bearing + THREE.MathUtils.clamp(headingDifference(desiredHeading, bearing), -maxOffBearing, maxOffBearing);
-  const turnError = headingDifference(trackHeading, pose.heading);
-  const turnCmd = THREE.MathUtils.clamp(
-    (4 * turnError) / TURN_SPEED_TO_RADPS,
-    -wp.approachTurnSpeed,
-    wp.approachTurnSpeed
-  );
-
-  let forwardCmd = 0;
-  if (Math.abs(turnError) < 0.22 && !(atRange && centered)) {
-    forwardCmd = THREE.MathUtils.clamp(
-      reapproach ? -wp.forwardSpeed * 0.45 : (2.0 * remainingDepth) / FORWARD_SPEED_TO_MPS,
-      -wp.forwardSpeed * 0.5,
-      wp.forwardSpeed
-    );
-  }
-  return { arrived: false, forwardCmd, turnCmd, backingUp: reapproach };
+  return null;
 }
 
 /**
@@ -685,10 +688,12 @@ export class AprilTagNavigator {
   private phaseTimer = 0;
   private lostTagTimer = 0;
   private runElapsedSec = 0;
-  private scanElapsedSec = 0;
-  private obstacleStopTimer = 0;
+  private scanAngle = 0;
+  private destination: Destination | null = null;
+  private previousSearch: Destination | null = null;
+  private dockHeading = 0;
   private nextRunPendingReset = false;
-  private backingUpToAlign = false;
+
 
   public startRun(totalRuns: 1 | 3 = 1): void {
     this.totalRuns = totalRuns;
@@ -718,6 +723,7 @@ export class AprilTagNavigator {
     this.collisionsInRun = 0;
     this.redLineCrossingsInRun = 0;
     this.runElapsedSec = 0;
+    this.previousSearch = null;
     this.enterPhase('SCAN');
   }
 
@@ -726,11 +732,21 @@ export class AprilTagNavigator {
     this.phaseTimer = 0;
     this.lostTagTimer = 0;
     if (next === 'SCAN') {
-      this.scanElapsedSec = 0;
-      this.backingUpToAlign = false;
+      this.scanAngle = 0;
+      this.destination = null;
     }
-    if (next === 'OBSTACLE_STOP') {
-      this.obstacleStopTimer = 0;
+  }
+
+  private relocate(pose: RobotPose, maze: AprilTagMazeSceneHandles): void {
+    this.destination = findSearchPosition(pose, maze, this.lastLidarResult, this.previousSearch);
+    if (this.destination) {
+      this.previousSearch = { x: pose.x, z: pose.z };
+      this.enterPhase('RELOCATE');
+      this.statusMessage = 'Đổi vị trí quan sát';
+    } else {
+      this.previousSearch = null;
+      this.enterPhase('OBSTACLE_STOP');
+      this.statusMessage = 'Chờ lối đi an toàn';
     }
   }
 
@@ -781,7 +797,7 @@ export class AprilTagNavigator {
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
     this.updateSensors(pose, maze, explicitCamPos, explicitLidarPos);
 
-    if (!this.running) {
+    if (!this.running || clampedDt === 0) {
       this.lastCommand = { forwardCmd: 0, turnCmd: 0 };
       return { pose, resetToStart: false };
     }
@@ -797,77 +813,73 @@ export class AprilTagNavigator {
     const targetDetected = this.lastCameraResult.visibleTags.find(tag => tag.tagId === wp.tagId);
 
     if (this.phase === 'SCAN') {
-      this.scanElapsedSec += clampedDt;
       if (targetDetected) {
-        forwardCmd = 0;
-        turnCmd = 0;
-        this.statusMessage = `Đã thấy TAG ${wp.tagId} (${targetDetected.zM.toFixed(2)}m)`;
+        this.statusMessage = 'Đã thấy TAG ' + wp.tagId;
         this.enterPhase('PAUSE_AFTER_SCAN');
+      } else if (this.scanAngle >= FULL_TURN - 1e-8) {
+        this.relocate(pose, maze);
       } else {
-        // Rotate in place at exact turnSpeedScan = 0.06
-        turnCmd =
-          wp.direction === 'left' ? wp.turnSpeedScan : -wp.turnSpeedScan;
-        this.statusMessage = `Quét tìm TAG ${wp.tagId} (${wp.direction === 'left' ? 'trái' : 'phải'})`;
-        if (this.scanElapsedSec > 25) {
-          // Safety timeout if user completely buried tag behind walls
-          this.statusMessage = `Đang tìm lại TAG ${wp.tagId} (bị che khuất)`;
-        }
+        const direction = wp.direction === 'left' ? 1 : -1;
+        turnCmd = turnTo(direction * (FULL_TURN - this.scanAngle), clampedDt, wp.turnSpeedScan);
+        this.scanAngle += Math.abs(turnCmd) * TURN_SPEED_TO_RADPS * clampedDt;
+        this.statusMessage = 'Quét tìm TAG ' + wp.tagId;
       }
     } else if (this.phase === 'PAUSE_AFTER_SCAN') {
-      forwardCmd = 0;
-      turnCmd = 0;
-      if (this.phaseTimer >= 0.15) {
-        this.enterPhase('APPROACH');
-      }
+      if (this.phaseTimer >= 0.15) this.enterPhase('APPROACH');
     } else if (this.phase === 'OBSTACLE_STOP') {
-      // Hold stopped immediately when LIDAR front <= 0.50 m
-      forwardCmd = 0;
-      turnCmd = 0;
-      this.obstacleStopTimer += clampedDt;
-      this.statusMessage = `Dừng an toàn LIDAR ${this.lastLidarResult.frontMinM.toFixed(2)}m ≤ 0.50m`;
-      if (!this.lastLidarResult.obstacleStop && this.obstacleStopTimer >= 0.35) {
-        this.enterPhase(targetDetected ? 'APPROACH' : 'SCAN');
+      if (this.phaseTimer >= 0.25) {
+        if (targetDetected && !this.lastLidarResult.obstacleStop) {
+          this.enterPhase('APPROACH');
+        } else {
+          this.relocate(pose, maze);
+        }
+      }
+    } else if (this.phase === 'RELOCATE' && this.destination) {
+      const distance = Math.hypot(this.destination.x - pose.x, this.destination.z - pose.z);
+      if (distance <= 0.005) {
+        this.enterPhase('SCAN');
+      } else {
+        ({ forwardCmd, turnCmd } = driveStraight(pose, this.destination, clampedDt, wp));
+        this.statusMessage = 'Đổi vị trí tìm TAG ' + wp.tagId;
       }
     } else if (this.phase === 'APPROACH') {
-      // Highest-priority safety check #1: LIDAR <= 0.50 m stops forward motion immediately
-      if (this.lastLidarResult.obstacleStop) {
-        forwardCmd = 0;
-        turnCmd = 0;
-        this.enterPhase('OBSTACLE_STOP');
-      } else if (!targetDetected) {
-        // Dynamic lost-tag recovery (e.g., user dragged tag board or placed obstacle blocking LOS)
-        forwardCmd = 0;
-        turnCmd = 0;
-        this.lostTagTimer += clampedDt;
-        this.statusMessage = `Mất dấu TAG ${wp.tagId}, chờ tìm lại...`;
-        if (this.lostTagTimer >= 0.4) {
-          this.lostTagRecoveries++;
-          this.statusMessage = `Quay lại SCAN tìm TAG ${wp.tagId}`;
-          this.enterPhase('SCAN');
-        }
-      } else {
+      // A straight line to the docking point can temporarily put the tag outside the camera FOV.
+      if (targetDetected) {
+        this.dockHeading = targetDetected.normalHeading + Math.PI;
+        const cameraOffset = explicitCamPos
+          ? (explicitCamPos.x - pose.x) * Math.sin(pose.heading) +
+            (explicitCamPos.z - pose.z) * Math.cos(pose.heading)
+          : CAMERA_FORWARD_OFFSET_M;
+        const distance = wp.desiredZM + cameraOffset;
+        this.destination = {
+          x: targetDetected.worldX - distance * Math.sin(this.dockHeading),
+          z: targetDetected.worldZ - distance * Math.cos(this.dockHeading),
+        };
         this.lostTagTimer = 0;
-        const approach = planTagApproach(pose, targetDetected, wp, this.backingUpToAlign, explicitCamPos);
-        this.backingUpToAlign = approach.backingUp;
-        if (approach.arrived) {
-          this.completedTagsInRun++;
-          this.statusMessage = `Đạt TAG ${wp.tagId} (z=${targetDetected.zM.toFixed(2)}m)`;
-          this.enterPhase('PAUSE_BETWEEN');
-        } else {
-          forwardCmd = approach.forwardCmd;
-          turnCmd = approach.turnCmd;
-          this.statusMessage = forwardCmd < 0
-            ? `Lùi chỉnh vị trí TAG ${wp.tagId}`
-            : `Căn giữa TAG ${wp.tagId} (z=${targetDetected.zM.toFixed(2)}m)`;
-          if (forwardCmd !== 0) {
-            const lookahead = Math.sign(forwardCmd) * 0.14;
-            const nextX = pose.x + Math.sin(pose.heading) * lookahead;
-            const nextZ = pose.z + Math.cos(pose.heading) * lookahead;
-            if (maze.isOutsideRedLine(nextX, nextZ, 0.02)) {
-              forwardCmd = 0;
-              this.statusMessage = 'Dừng chỉnh hướng: sát vạch đỏ';
-            }
-          }
+      }
+      const remaining = this.destination
+        ? Math.hypot(this.destination.x - pose.x, this.destination.z - pose.z)
+        : Infinity;
+      const yaw = headingDifference(this.dockHeading, pose.heading);
+      if (!targetDetected && this.lastLidarResult.obstacleStop && !this.destination) {
+        this.enterPhase('OBSTACLE_STOP');
+      } else if (this.destination && remaining > 0.005) {
+        ({ forwardCmd, turnCmd } = driveStraight(pose, this.destination, clampedDt, wp));
+        this.statusMessage = turnCmd ? 'Chỉnh hướng tới TAG ' + wp.tagId : 'Đi thẳng tới TAG ' + wp.tagId;
+      } else if (this.destination && Math.abs(yaw) > DOCK_HEADING_TOLERANCE_RAD) {
+        turnCmd = turnTo(yaw, clampedDt, wp.approachTurnSpeed);
+        this.statusMessage = 'Căn hướng TAG ' + wp.tagId;
+      } else if (targetDetected && Math.abs(targetDetected.xM) <= DOCK_LATERAL_TOLERANCE_M &&
+                 Math.abs(targetDetected.zM - wp.desiredZM) <= wp.stopTolerance) {
+        this.completedTagsInRun++;
+        this.previousSearch = null;
+        this.statusMessage = 'Đạt TAG ' + wp.tagId;
+        this.enterPhase('PAUSE_BETWEEN');
+      } else {
+        this.lostTagTimer += clampedDt;
+        if (this.lostTagTimer >= 0.2) {
+          this.lostTagRecoveries++;
+          this.enterPhase('SCAN');
         }
       }
     } else if (this.phase === 'PAUSE_BETWEEN') {
@@ -912,6 +924,18 @@ export class AprilTagNavigator {
       }
     }
 
+    if (forwardCmd > 0) {
+      const step = forwardCmd * FORWARD_SPEED_TO_MPS * clampedDt;
+      const x = pose.x + Math.sin(pose.heading) * step;
+      const z = pose.z + Math.cos(pose.heading) * step;
+      if (this.lastLidarResult.obstacleStop || maze.isOutsideRedLine(x, z, 0.01) ||
+          maze.resolveObstacleCollisions(x, z).collided) {
+        forwardCmd = 0;
+        this.destination = null;
+        this.enterPhase('OBSTACLE_STOP');
+        this.statusMessage = 'Dừng tránh vật cản';
+      }
+    }
     this.lastCommand = { forwardCmd, turnCmd };
 
     if (resetToStart) {
